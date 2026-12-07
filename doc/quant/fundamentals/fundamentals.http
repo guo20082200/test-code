@@ -1,0 +1,211 @@
+# =====================================================================
+# Twelve Data — Fundamentals 基本面接口集合
+# 来源文档：doc/quant/fundamentals/01-logo.md ~ 20-last-change.md
+# 官方文档：https://twelvedata.com/docs
+# =====================================================================
+
+@host = https://api.twelvedata.com
+@apikey = e20fbe2ce725407faaf25fbe97f55520
+@symbol = AAPL
+
+### ===================================================================
+# 01. Logo — 资产 Logo 图片接口
+# 文档：01-logo.md | GET /logo | 1 credit/symbol | 所有套餐可用
+# 返回指定公司、加密货币或外汇对的官方 Logo 图片地址
+### ===================================================================
+GET {{host}}/logo?symbol=BTC/USD&apikey={{apikey}}
+
+### 变体：指定股票代码
+GET {{host}}/logo?symbol={{symbol}}&exchange=NASDAQ&apikey={{apikey}}
+
+### ===================================================================
+# 02. Profile — 公司概况接口
+# 文档：02-profile.md | GET /profile | 10 credits/symbol | Grow/Venture 及以上
+# 返回公司名称、行业、板块、CEO 和总部地址等详细信息
+### ===================================================================
+GET {{host}}/profile?symbol={{symbol}}&apikey={{apikey}}
+
+### 变体：按 ISIN 查询
+GET {{host}}/profile?isin=US0378331005&apikey={{apikey}}
+
+### ===================================================================
+# 03. Dividends — 股息历史接口
+# 文档：03-dividends.md | GET /dividends | 20 credits/symbol | Grow/Venture 及以上
+# 返回历史股息数据（除息日、金额等），range 支持 last/next/1m/3m/6m/ytd/1y/2y/5y/full
+### ===================================================================
+GET {{host}}/dividends?symbol={{symbol}}&range=1y&apikey={{apikey}}
+
+### 变体：按日期范围查询
+GET {{host}}/dividends?symbol={{symbol}}&start_date=2024-01-01&end_date=2024-12-31&apikey={{apikey}}
+
+### ===================================================================
+# 04. Dividends Calendar — 股息日历接口
+# 文档：04-dividends-calendar.md | GET /dividends_calendar | 40 credits/symbol | Grow/Venture 及以上
+# 返回指定日期范围内即将发生和已经发生的股息事件日程
+### ===================================================================
+GET {{host}}/dividends_calendar?start_date=2024-01-01&end_date=2024-12-31&apikey={{apikey}}
+
+### 变体：指定标的（不传 symbol 等参数时返回全市场股息日历）
+GET {{host}}/dividends_calendar?symbol={{symbol}}&outputsize=100&page=1&apikey={{apikey}}
+
+### ===================================================================
+# 05. Splits — 拆股历史接口
+# 文档：05-splits.md | GET /splits | 20 credits/symbol | Grow/Venture 及以上
+# 返回历史拆股事件数据（日期、拆股比例等）
+### ===================================================================
+GET {{host}}/splits?symbol={{symbol}}&range=full&apikey={{apikey}}
+
+### 变体：按日期范围查询
+GET {{host}}/splits?symbol={{symbol}}&start_date=2020-01-01&end_date=2020-12-31&apikey={{apikey}}
+
+### ===================================================================
+# 06. Splits Calendar — 拆股日历接口
+# 文档：06-splits-calendar.md | GET /splits_calendar | 40 credits/symbol | Grow/Venture 及以上
+# 返回指定日期范围内的拆股事件日历
+### ===================================================================
+GET {{host}}/splits_calendar?start_date=2024-01-01&end_date=2024-12-31&apikey={{apikey}}
+
+### 变体：指定标的
+GET {{host}}/splits_calendar?symbol={{symbol}}&outputsize=100&page=1&apikey={{apikey}}
+
+### ===================================================================
+# 07. Earnings — 财报收益接口
+# 文档：07-earnings.md | GET /earnings | 20 credits/symbol | Grow/Venture 及以上
+# 返回预估 EPS 和实际 EPS 等综合财报收益数据
+### ===================================================================
+GET {{host}}/earnings?symbol={{symbol}}&apikey={{apikey}}
+
+### 变体：period=latest/next 仅返回 1 条记录（此时忽略 start_date/end_date/outputsize）
+GET {{host}}/earnings?symbol={{symbol}}&period=latest&apikey={{apikey}}
+
+### 变体：按日期范围与输出参数查询
+GET {{host}}/earnings?symbol={{symbol}}&start_date=2024-04-01&end_date=2024-04-30&outputsize=10&format=JSON&dp=2&apikey={{apikey}}
+
+### ===================================================================
+# 08. Earnings Calendar — 财报日历接口
+# 文档：08-earnings-calendar.md | GET /earnings_calendar | 40 credits/request | Grow/Venture 及以上
+# 返回指定日期范围内的公司财报发布日程，默认当天；单次最多返回 1200 条
+### ===================================================================
+GET {{host}}/earnings_calendar?start_date=2024-04-01&end_date=2024-04-30&apikey={{apikey}}
+
+### 变体：按交易所/国家过滤
+GET {{host}}/earnings_calendar?exchange=NASDAQ&country=United States&apikey={{apikey}}
+
+### ===================================================================
+# 09. IPO Calendar — IPO 日历接口
+# 文档：09-ipo-calendar.md | GET /ipo_calendar | 40 credits/request | Grow/Venture 及以上
+# 返回已发生、当天发生或计划中的 IPO 详细信息
+### ===================================================================
+GET {{host}}/ipo_calendar?start_date=2021-01-01&end_date=2021-12-31&apikey={{apikey}}
+
+### 变体：按交易所过滤
+GET {{host}}/ipo_calendar?exchange=NASDAQ&apikey={{apikey}}
+
+### ===================================================================
+# 10. Statistics — 公司统计数据接口
+# 文档：10-statistics.md | GET /statistics | 50 credits/symbol | Pro/Venture 及以上
+# 返回估值指标、营收数据、利润率等关键财务统计快照
+### ===================================================================
+GET {{host}}/statistics?symbol={{symbol}}&apikey={{apikey}}
+
+### ===================================================================
+# 11. Press Releases — 新闻稿接口
+# 文档：11-press-releases.md | GET /press_releases | 1 credit/request | Basic 及以上
+# 全球上市公司官方新闻稿和公司公告的结构化实时访问
+# outputsize 默认 2，最大 10；page 从 1 开始
+### ===================================================================
+GET {{host}}/press_releases?symbol={{symbol}}&apikey={{apikey}}
+
+### 变体：按日期范围、语言过滤并分页
+GET {{host}}/press_releases?symbol={{symbol}}&start_date=2025-12-01T00:00:00&end_date=2025-12-31T23:59:00&language=en,en-US&timezone=America/New_York&outputsize=10&page=1&apikey={{apikey}}
+
+### ===================================================================
+# 12. Income Statement — 利润表接口
+# 文档：12-income-statement.md | GET /income_statement | 100 credits/symbol | Pro/Venture 及以上
+# 返回利润表数据（营收、费用、净利润），period 支持 annual/quarterly
+### ===================================================================
+GET {{host}}/income_statement?symbol={{symbol}}&period=quarterly&apikey={{apikey}}
+
+### 变体：按日期范围查询
+GET {{host}}/income_statement?symbol={{symbol}}&period=annual&start_date=2024-01-01&end_date=2024-12-31&outputsize=6&apikey={{apikey}}
+
+### ===================================================================
+# 13. Income Statement Consolidated — 合并利润表接口
+# 文档：13-income-statement-consolidated.md | GET /income_statement/consolidated | 100 credits/symbol | Ultra/Enterprise 及以上
+# 原始格式的合并利润表，更细粒度的原始会计科目拆分
+### ===================================================================
+GET {{host}}/income_statement/consolidated?symbol={{symbol}}&apikey={{apikey}}
+
+### 变体：季度报表 + 日期范围
+GET {{host}}/income_statement/consolidated?symbol={{symbol}}&period=quarterly&start_date=2024-01-01&end_date=2024-12-31&outputsize=6&apikey={{apikey}}
+
+### ===================================================================
+# 14. Balance Sheet — 资产负债表接口
+# 文档：14-balance-sheet.md | GET /balance_sheet | 100 credits/symbol | Pro/Venture 及以上
+# 返回流动/非流动资产、总负债和股东权益等结构化数据
+### ===================================================================
+GET {{host}}/balance_sheet?symbol={{symbol}}&period=quarterly&apikey={{apikey}}
+
+### 变体：年度报表 + 日期范围
+GET {{host}}/balance_sheet?symbol={{symbol}}&period=annual&start_date=2024-01-01&end_date=2024-12-31&outputsize=6&apikey={{apikey}}
+
+### ===================================================================
+# 15. Balance Sheet Consolidated — 合并资产负债表接口
+# 文档：15-balance-sheet-consolidated.md | GET /balance_sheet/consolidated | 100 credits/symbol | Ultra/Enterprise 及以上
+# 原始格式的合并资产负债表，更细粒度的原始会计科目拆分
+### ===================================================================
+GET {{host}}/balance_sheet/consolidated?symbol={{symbol}}&apikey={{apikey}}
+
+### 变体：季度报表 + 日期范围
+GET {{host}}/balance_sheet/consolidated?symbol={{symbol}}&period=quarterly&start_date=2024-01-01&end_date=2024-12-31&outputsize=6&apikey={{apikey}}
+
+### ===================================================================
+# 16. Cash Flow — 现金流量表接口
+# 文档：16-cash-flow.md | GET /cash_flow | 100 credits/symbol | Pro/Venture 及以上
+# 返回经营、投资和筹资活动现金流数据
+### ===================================================================
+GET {{host}}/cash_flow?symbol={{symbol}}&period=quarterly&apikey={{apikey}}
+
+### 变体：年度报表 + 日期范围
+GET {{host}}/cash_flow?symbol={{symbol}}&period=annual&start_date=2024-01-01&end_date=2024-12-31&outputsize=6&apikey={{apikey}}
+
+### ===================================================================
+# 17. Cash Flow Consolidated — 合并现金流量表接口
+# 文档：17-cash-flow-consolidated.md | GET /cash_flow/consolidated | 100 credits/symbol | Ultra/Enterprise 及以上
+# 原始格式的合并现金流量表，更细粒度的原始会计科目拆分
+### ===================================================================
+GET {{host}}/cash_flow/consolidated?symbol={{symbol}}&apikey={{apikey}}
+
+### 变体：季度报表 + 日期范围
+GET {{host}}/cash_flow/consolidated?symbol={{symbol}}&period=quarterly&start_date=2024-01-01&end_date=2024-12-31&outputsize=6&apikey={{apikey}}
+
+### ===================================================================
+# 18. Key Executives — 公司高管接口
+# 文档：18-key-executives.md | GET /key_executives | 1000 credits/symbol（消耗大，注意频率）| Ultra/Enterprise 及以上
+# 返回公司关键高管详细信息（姓名、职位、年龄、薪酬等）
+### ===================================================================
+GET {{host}}/key_executives?symbol={{symbol}}&apikey={{apikey}}
+
+### ===================================================================
+# 19. Market Capitalization — 市值历史接口
+# 文档：19-market-cap.md | GET /market_cap | 5 credits/request | Ultra/Enterprise 及以上
+# 返回指定时间段内的历史市值时间序列
+### ===================================================================
+GET {{host}}/market_cap?symbol={{symbol}}&apikey={{apikey}}
+
+### 变体：按日期范围查询并分页
+GET {{host}}/market_cap?symbol={{symbol}}&start_date=2023-01-01&end_date=2023-12-31&page=1&outputsize=10&apikey={{apikey}}
+
+### ===================================================================
+# 20. Last Changes — 数据更新时间接口
+# 文档：20-last-change.md | GET /last_change/{endpoint} | 1 credit/request | 所有套餐可用
+# 返回指定数据集基本面数据的最近更新时间戳，用于增量同步、降低 credits 消耗
+# 注意：{endpoint} 为路径参数。支持值包括：price_target、recommendations、statistics、
+# insider_transactions、profile、income_statement、income_statement_quarterly、cash_flow、
+# cash_flow_quarterly、balance_sheet、balance_sheet_quarterly、dividends、splits、
+# analyst_rating、institutional_holders、etfs_list、etfs_world、money_market_funds_world 等
+### ===================================================================
+GET {{host}}/last_change/statistics?symbol={{symbol}}&apikey={{apikey}}
+
+### 变体：指定其他数据集与起始时间
+GET {{host}}/last_change/profile?symbol={{symbol}}&start_date=2023-10-14T00:00:00&page=1&outputsize=30&apikey={{apikey}}

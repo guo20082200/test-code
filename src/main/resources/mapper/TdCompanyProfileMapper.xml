@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="com.goaerion.testcode.http.quant.storage.TdCompanyProfileMapper">
+
+    <!-- 幂等 upsert：按 (symbol, mic_code) 冲突时更新全部业务字段并刷新时间戳 -->
+    <sql id="upsertColumns">
+        symbol, exchange, mic_code, name, sector, industry, employees,
+        website, description, type, ceo, address, address2,
+        city, zip, state, country, phone, fetched_at, updated_at
+    </sql>
+
+    <sql id="upsertValues">
+        #{item.symbol}, #{item.exchange}, #{item.micCode}, #{item.name}, #{item.sector},
+        #{item.industry}, #{item.employees}, #{item.website}, #{item.description},
+        #{item.type}, #{item.ceo}, #{item.address}, #{item.address2},
+        #{item.city}, #{item.zip}, #{item.state}, #{item.country}, #{item.phone},
+        now(), now()
+    </sql>
+
+    <sql id="onConflictUpdate">
+        ON CONFLICT (symbol, mic_code) DO UPDATE SET
+            exchange     = EXCLUDED.exchange,
+            name         = EXCLUDED.name,
+            sector       = EXCLUDED.sector,
+            industry     = EXCLUDED.industry,
+            employees    = EXCLUDED.employees,
+            website      = EXCLUDED.website,
+            description  = EXCLUDED.description,
+            type         = EXCLUDED.type,
+            ceo          = EXCLUDED.ceo,
+            address      = EXCLUDED.address,
+            address2     = EXCLUDED.address2,
+            city         = EXCLUDED.city,
+            zip          = EXCLUDED.zip,
+            state        = EXCLUDED.state,
+            country      = EXCLUDED.country,
+            phone        = EXCLUDED.phone,
+            fetched_at   = now(),
+            updated_at   = now()
+    </sql>
+
+    <!-- 单条写入 -->
+    <insert id="upsert" parameterType="com.goaerion.testcode.http.quant.entity.TdCompanyProfile"
+            useGeneratedKeys="true" keyProperty="id">
+        INSERT INTO td_company_profile (<include refid="upsertColumns"/>)
+        VALUES (<include refid="upsertValues"/>)
+        <include refid="onConflictUpdate"/>
+    </insert>
+
+    <!-- 批量写入：拼接多行 VALUES，一次往返 -->
+    <insert id="upsertBatch">
+        INSERT INTO td_company_profile (<include refid="upsertColumns"/>)
+        VALUES
+        <foreach collection="list" item="item" separator=",">
+            (<include refid="upsertValues"/>)
+        </foreach>
+        <include refid="onConflictUpdate"/>
+    </insert>
+
+</mapper>

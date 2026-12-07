@@ -537,3 +537,108 @@ SELECT
                     ROWS BETWEEN 19 PRECEDING AND CURRENT ROW) >= 0.8
          THEN 1 ELSE 0 END AS trend_down
 FROM td_indicator_slope;
+
+
+-- =====================================================================
+-- 复权模块：除权除息事件 + 复权因子（拉链版本）
+-- 口径约定：
+--   1. 只落库"后复权"累计因子（链式乘积，只追加不回改）；
+--      前复权价 = 后复权价 ÷ 最新 cum_factor，查询时动态派生，不落表
+--   2. cum_factor 含当日事件因子（新因子自 ex_date 起生效，与 tushare adj_factor 口径一致）；
+--      上市至首个事件前因子为 1（锚点行或"无行即 1"约定，二选一，查询逻辑须统一）
+--   3. 因子可独立复现：重算只依赖 adjust_event（含 pre_close），不回查行情表
+-- =====================================================================
+
+-- ---------------------------------------------------------------------
+-- 5. 除权除息事件表：不可变事实层（送转派配四类，当日多事项合并一行）
+--    同一 (symbol, ex_date) 唯一：重跑导入靠 ON CONFLICT 幂等，不会翻倍
+-- ---------------------------------------------------------------------
+CREATE TABLE adjust_event (
+    id            int8 PRIMARY KEY,                    -- 代理主键：应用侧雪花生成（兼容 MyBatis-Plus 单一 @TableId）
+    symbol        VARCHAR(32)  NOT NULL,               -- 标的代码，与 td_bar.symbol 同口径（逻辑外键，不建 FK 约束）
+    ex_date       DATE         NOT NULL,               -- 除权除息日（业务时间轴）
+    ann_date      DATE,                                -- 公告日（信息可得轴）：点时回测按 ann_date 切数据，防前视偏差
+    pre_close     NUMERIC(18,8),                       -- 除权前收盘价：因子重算只依赖本表，保证可独立复现
+    bonus_ratio   NUMERIC(10,6) NOT NULL DEFAULT 0,    -- 送股比例：10送X → X/10
+    convert_ratio NUMERIC(10,6) NOT NULL DEFAULT 0,    -- 转增比例：10转X → X/10
+    dividend      NUMERIC(18,8) NOT NULL DEFAULT 0,    -- 每股派息（税前）
+    rights_ratio  NUMERIC(10,6) NOT NULL DEFAULT 0,    -- 配股比例：10配X → X/10
+    rights_price  NUMERIC(18,8),                       -- 配股价：与 rights_ratio 成对出现（见 CHECK）
+    loaded_at     TIMESTAMPTZ  NOT NULL DEFAULT now(), -- 数据到达时间
+    CONSTRAINT uk_adjust_event UNIQUE (symbol, ex_date),
+    CONSTRAINT ck_adjust_event_rights CHECK (
+        (rights_ratio = 0 AND rights_price IS NULL)     -- 不配股 → 不应有配股价
+     OR (rights_ratio > 0 AND rights_price > 0)         -- 配股 → 配股价必填且为正
+    )
+);
+
+COMMENT ON TABLE  adjust_event                  IS '除权除息事件表：送股/转增/派息/配股四类事项，(symbol, ex_date) 唯一；因子计算的不可变事实层';
+COMMENT ON COLUMN adjust_event.symbol           IS '标的代码，与 td_bar.symbol 同口径（逻辑关联，无 FK 约束）';
+COMMENT ON COLUMN adjust_event.ex_date          IS '除权除息日（业务时间轴）；cum_factor 自该日起生效';
+COMMENT ON COLUMN adjust_event.ann_date         IS '公告日（信息可得轴）；点时回测用 ann_date 判断事件是否已知，避免前视偏差';
+COMMENT ON COLUMN adjust_event.pre_close        IS '除权前一日收盘价（未复权）；单日因子 = pre_close*(1+送+转+配) / (pre_close-派息+配率*配股价)';
+COMMENT ON COLUMN adjust_event.bonus_ratio      IS '送股比例：10送X股 → X/10';
+COMMENT ON COLUMN adjust_event.convert_ratio    IS '转增比例：10转X股 → X/10';
+COMMENT ON COLUMN adjust_event.dividend         IS '每股派息（税前）';
+COMMENT ON COLUMN adjust_event.rights_ratio     IS '配股比例：10配X股 → X/10';
+COMMENT ON COLUMN adjust_event.rights_price     IS '配股价格；与 rights_ratio 成对出现';
+COMMENT ON COLUMN adjust_event.loaded_at        IS '数据到达时间';
+
+CREATE INDEX idx_adjust_event_symbol_date ON adjust_event (symbol, ex_date);
+
+-- ---------------------------------------------------------------------
+-- 6. 复权因子拉链表：派生计算层（由 adjust_event 链式累乘派生）
+--    事件被修正 → 其后整条链 cum 变化：一次事务内"关旧链 + 插新链"，
+--    关旧链 = 旧版本 valid_to 改为该批次时间；当前版 valid_to = 'infinity'
+-- ---------------------------------------------------------------------
+CREATE TABLE adjust_factor_zipper (
+    id            int8 PRIMARY KEY,                    -- 代理主键：应用侧雪花生成（兼容 MyBatis-Plus 单一 @TableId）
+    symbol     VARCHAR(32)        NOT NULL,            -- 标的代码，与 adjust_event.symbol 同口径
+    ex_date    DATE               NOT NULL,            -- 因子生效起始交易日（含当日事件）
+    factor     DOUBLE PRECISION   NOT NULL CHECK (factor > 0),     -- 该事件的单日因子
+    cum_factor DOUBLE PRECISION   NOT NULL CHECK (cum_factor > 0), -- 截至该日的累计因子（后复权，链式乘积，含当日事件）
+    batch_id   int8               NOT NULL,            -- 产出此版本的加载批次（溯源：哪次加载、为何变）
+    valid_from TIMESTAMPTZ        NOT NULL,            -- 拉链起点：这版数据何时生效
+    valid_to   TIMESTAMPTZ        NOT NULL DEFAULT 'infinity', -- 拉链终点：被哪版关闭；'infinity' = 当前版
+    CONSTRAINT uk_adjust_factor_zipper UNIQUE (symbol, ex_date, valid_from)
+);
+
+COMMENT ON TABLE  adjust_factor_zipper               IS '复权因子拉链表：由 adjust_event 派生的后复权累计因子，拉链保留历史版本（审计/回测复现）';
+COMMENT ON COLUMN adjust_factor_zipper.symbol        IS '标的代码，与 adjust_event.symbol 同口径（逻辑关联，无 FK 约束）';
+COMMENT ON COLUMN adjust_factor_zipper.ex_date       IS '因子生效起始交易日（含当日事件）；取某日生效因子 = ex_date <= 该日 的最大 ex_date 行';
+COMMENT ON COLUMN adjust_factor_zipper.factor        IS '单日因子 = pre_close*(1+送+转+配)/(pre_close-派息+配率*配股价)，恒为正';
+COMMENT ON COLUMN adjust_factor_zipper.cum_factor    IS '累计因子（后复权）= 之前所有单日因子链式乘积（含本行）；前复权价 = 后复权价 ÷ 最新 cum_factor';
+COMMENT ON COLUMN adjust_factor_zipper.batch_id      IS '产出此版本的加载批次 ID，用于数据溯源与问题排查';
+COMMENT ON COLUMN adjust_factor_zipper.valid_from    IS '本版本生效时间（数据加载时间轴，与 ex_date 业务时间轴区分）';
+COMMENT ON COLUMN adjust_factor_zipper.valid_to      IS '本版本被关闭时间；''infinity'' 表示当前生效版本';
+
+CREATE INDEX idx_afz_symbol_date ON adjust_factor_zipper (symbol, ex_date);
+
+-- 当前生效因子视图：业务侧免写拉链条件（valid_to = 'infinity'）
+CREATE VIEW v_adjust_factor_current AS
+SELECT symbol, ex_date, factor, cum_factor
+FROM adjust_factor_zipper
+WHERE valid_to = 'infinity';
+
+COMMENT ON VIEW v_adjust_factor_current IS
+'当前生效的后复权因子（valid_to = infinity）；取某交易日因子：WHERE ex_date <= :trade_date ORDER BY ex_date DESC LIMIT 1，无行 = 因子为 1';
+
+-- ---------------------------------------------------------------------
+-- 使用示例：K 线后复权 / 前复权换算（与 td_bar 关联）
+-- ---------------------------------------------------------------------
+-- 后复权收盘价 = close * cum_factor（该日生效因子）
+-- 前复权收盘价 = close * cum_factor / (SELECT 最新 cum_factor)
+--
+-- SELECT b.symbol, b.bar_time, b.close,
+--        f.cum_factor,
+--        b.close * f.cum_factor                                                  AS close_hf,  -- 后复权
+--        b.close * f.cum_factor
+--            / (SELECT cum_factor FROM v_adjust_factor_current
+--               WHERE symbol = b.symbol ORDER BY ex_date DESC LIMIT 1)           AS close_qfq  -- 前复权
+-- FROM td_bar b
+-- LEFT JOIN LATERAL (
+--     SELECT cum_factor FROM v_adjust_factor_current
+--     WHERE symbol = b.symbol AND ex_date <= b.bar_time::date
+--     ORDER BY ex_date DESC LIMIT 1
+-- ) f ON TRUE
+-- WHERE b.symbol = '600519.SS' AND b."interval" = '1day';

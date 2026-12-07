@@ -13,6 +13,24 @@ spring:
     username: ${PG_USER:comac}
     password: ${PG_PASSWORD:Comac@2025}
     driver-class-name: org.postgresql.Driver
+    # HikariCP 连接池（Spring Boot 默认池实现）
+    hikari:
+      # 池名称（连接池监控/日志中标识用）
+      pool-name: QuantHikariPool
+      # 最大连接数：池上限，超过的获取请求排队等待
+      maximum-pool-size: 100
+      # 最小空闲连接：池中常驻的空闲连接数，0 表示按需创建
+      minimum-idle: 20
+      # 连接是否只读（纯查询场景可置 true 提升安全性，当前有写入需求保持 false）
+      read-only: false
+      # 获取连接超时：池耗尽时等待可用连接的最长时间，超时抛 SQLException
+      connection-timeout: 10000
+      # 空闲连接存活时间：超过后回收（须小于 max-lifetime，且小于 PG 的 tcp keepalive 周期）
+      idle-timeout: 300000
+      # 连接最大存活时间：到期的连接无论忙闲都会被替换（默认 30 分钟，须小于数据库侧连接上限）
+      max-lifetime: 1500000
+      # 连接泄漏检测：连接被借出超过该时长仍归还在日志中打印疑似泄漏堆栈（0 关闭）
+      leak-detection-threshold: 60000
 
 # MyBatis-Plus 配置
 mybatis-plus:

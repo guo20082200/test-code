@@ -12,6 +12,8 @@ twelvedata:
   sma-send-url: https://api.twelvedata.com/sma
   # 技术指标通用 Base URL（102 个指标共用，指标名拼在路径上，见 doc/quant/technical-indicators/README.md）
   indicator-base-url: https://api.twelvedata.com
+  # 公司基本面通用 Base URL（20 个端点共用，端点名拼在路径上，见 doc/quant/fundamentals/README.md）
+  fundamentals-base-url: https://api.twelvedata.com
   # 资产目录接口地址
   stocks-send-url: https://api.twelvedata.com/stocks
   forex-pairs-send-url: https://api.twelvedata.com/forex_pairs

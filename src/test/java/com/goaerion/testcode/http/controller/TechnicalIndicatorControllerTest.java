@@ -15,6 +15,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -235,8 +236,10 @@ class TechnicalIndicatorControllerTest {
                                                         .forEach(docIndicators::add);
                                 }
                         }
+                } catch (IOException e) {
+                    throw new RuntimeException(e);
                 }
-                assertThat(categoryCount).as("文档分类数").isEqualTo(7);
+            assertThat(categoryCount).as("文档分类数").isEqualTo(7);
 
                 // 2. 代码侧名单取自 indicators() 返回的 7 个分类集合的并集
                 Map<String, Object> listed = controller.indicators();
