@@ -1,5 +1,19 @@
 # MySQL 存储引擎面试题（含答案）
 
+## 目录
+
+1. Q1. 主键与聚簇索引
+2. Q2. Buffer Pool
+3. Q3. Change Buffer
+4. Q4. 自适应哈希索引（AHI）
+5. Q5. 磁盘结构
+6. Q6. UPDATE 全链路
+7. Q7. SELECT 全链路
+8. Q8. INSERT 全链路
+9. Q9. DELETE 全链路
+10. Q10. TRUNCATE 与 ALTER（加字段/改字段）
+11. Q12. MVCC 与事务
+
 ## 问题索引
 
 | 编号 | 问题 | 关键词 |
@@ -15,6 +29,20 @@
 | [Q9](#q9-delete-全链路) | 一条 DELETE 的完整执行链路（标记删除、purge、空间为什么没变小）？ | delete-mark、purge 线程、空洞 |
 | [Q10](#q10-truncate-与-ddl) | TRUNCATE 全链路 + ALTER 加字段/改字段的 Online DDL 三档算法？ | instant/inplace/copy、秒加列、gh-ost |
 | [Q12](#q12-mvcc-与事务) | MVCC：Read View 可见性判断、undo 版本链、快照读 vs 当前读、RC/RR 本质、显式/隐式事务？ | 隐藏列、版本链、Read View、autocommit |
+
+## 考点导览（追问链 → 题目）
+
+1. 聚簇索引与主键追问链：表数据只有一份物理序，为什么选主键当聚簇键（稳定、范围查询主场、二级索引指针免费、自增尾部追加）→ Q1；没有主键的三级兜底（显式主键 → 首个 NOT NULL UNIQUE → 6 字节隐藏 rowid）与全局 rowid 计数器、无主键表在 ROW 复制下从库全表扫 → Q1；行记录的三个隐藏列（DB_TRX_ID / DB_ROLL_PTR / DB_ROW_ID）→ Q12。
+2. Buffer Pool 追问链：朴素 LRU 的扫描污染病与 old/new 两段药方（`innodb_old_blocks_time` 转正考察期）→ Q2；`innodb_buffer_pool_size` 怎么定（物理内存 50%~75%、按工作集校准、扣掉连接级内存）→ Q2；命中率监控与健康线（`Innodb_buffer_pool_read_requests/reads`，OLTP > 99%）→ Q2。
+3. Change Buffer 追问链：二级索引随机写写放大为什么靠"记账推迟 merge"化解 → Q3；唯一索引为什么享受不到（必须读页查重）与其他失效场景 → Q3；参数与 merge 时机、8.4 已整体移除的加分认知 → Q3。
+4. AHI 追问链：自动构建条件（同模式等值反复访问，树高 O(3~4) 降为 O(1)）→ Q4；btr_search_latch 全局锁争用为什么反噬高并发小查询、关闭信号与 8.4 默认 OFF → Q4。
+5. 磁盘结构追问链：表空间 → 段 → 区（1MB/64 页，用连续性买顺序 IO）→ 页（16KB，一切 IO 行为的锚点）→ 行 → Q5；`innodb_file_per_table` 的作用与坑（只对新建表生效、ibdata1/ibtmp 只增不减，回收靠全量重建/重启）→ Q5。
+6. UPDATE 写路径追问链：定位页 → 写 undo → 改脏页 → redo 顺序落盘（WAL：随机写页降级为顺序写日志）→ Q6；binlog 与两阶段提交、崩溃恢复对账（prepare + binlog 完整才提交）→ Q6；doublewrite 防 16KB 部分写烂页（torn page）→ Q6；checkpoint 刷脏四时机与周期性写入毛刺排查 → Q6。
+7. SELECT 读路径追问链：连接器（权限快照、改权限要重连）→ 分析器 → 优化器（成本模型选索引/回表/排序）→ 执行器与引擎接口往返 → Q7；与 UPDATE 链的分水岭：读路径只有 BP + MVCC，写路径才有 undo/redo/2PC/doublewrite → Q7。
+8. INSERT 写路径追问链：自增号轻量 mutex 取号与 `innodb_autoinc_lock_mode=2` → Q8；随机主键页分裂 vs 自增尾部追加——主键的随机性决定写放大 → Q8；INSERT 的 undo 只记主键、提交即可 purge → Q8；每个普通二级索引的树维护与 Change Buffer 缓解 → Q3 + Q8。
+9. DELETE 写路径追问链：delete-mark 标记删除而非物理删（MVCC 版本链不能断，事务打标快、purge 清理慢）→ Q9；DELETE 1000 万行磁盘为什么不缩（页内空洞不还 OS，缩表靠 OPTIMIZE/rebuild 重建）→ Q9；DELETE vs TRUNCATE vs DROP 对比 → Q9 + Q10。
+10. TRUNCATE 与 Online DDL 追问链：TRUNCATE 换空文件所以与行数无关地快（DDL 隐式提交不可回滚、统计归零记得 ANALYZE）→ Q10；ALTER 三档算法判定心法（INSTANT 只改字典秒加列 / INPLACE online log 吞增量 / COPY 重建拷贝）→ Q10；MDL 排队卡死全表与 gh-ost/pt-osc 影子表方案 → Q10。
+11. MVCC 与事务追问链：undo 版本链 + Read View 四要素（m_ids/min/max/creator）四规则判可见性，不可见沿 DB_ROLL_PTR 回溯 → Q12；快照读 vs 当前读（UPDATE 为什么必须读最新行加锁）→ Q12；隔离级别本质是拍快照时机——RC 每语句一张、RR 事务首条一张（autocommit 单语句下两者等价）→ Q12；显式事务首条写语句才"转正"、COMMIT 走 2PC、长事务让版本链无法 purge → Q12。
 
 ---
 
@@ -737,4 +765,21 @@ BEGIN; UPDATE t SET ... WHERE id=1; COMMIT;
 **面试收束：** MVCC = **隐藏列（DB_TRX_ID/DB_ROLL_PTR）串起的 undo 版本链 + Read View 四要素（m_ids/min/max/creator）四规则判可见性**——读不到就沿链回溯找第一个"拍快照时已提交"的版本；快照读走这套（不加锁），当前读（FOR UPDATE/UPDATE/DELETE/INSERT）必须读最新行加锁；**隔离级别不改变算法，只改变拍快照的时机——RC 每语句一张、RR 事务首条快照读一张**（所以 autocommit 单语句下两者等价）；事务层面，显式 BEGIN 只占位、首次写才分配 trx_id 转正，COMMIT 走 2PC、ROLLBACK 沿 undo 反向回滚，而 autocommit 就是把这套机制按"每语句一事务"自动包壳——长事务让版本链无法 purge，是生产上 MVCC 退化成性能事故的第一原因。
 
 ---
+
+## 速查卡
+
+```text
+问: 为什么默认主键做聚簇索引?      → 数据只有一份物理序，主键最稳 + 范围查询主场 + 二级索引指针免费 + 自增尾部追加
+问: 没有主键会怎样?                → 三级兜底: 主键 → 首个 NOT NULL UNIQUE → 6 字节隐藏 rowid；无主键表 ROW 复制从库全表扫，开 sql_require_primary_key
+问: LRU 为什么分 old/new 两段?     → 新页先入 old 区考察(默认 1000ms 无二次访问即淘汰)，隔离全表扫描对热点页的污染
+问: Change Buffer 何时失效?        → 唯一索引(必须读页查重)、聚簇索引、目标页已在内存；8.4 起整体移除
+问: AHI 为什么有时要关?            → btr_search_latch 全局锁争用反噬高并发小查询，8.4 起默认 OFF
+问: ibdata1 为什么只增不减?        → 系统表空间空洞不还 OS；file_per_table 只管新表，存量回收靠表重建/全量导出重灌
+问: UPDATE 全链路的灵魂?           → WAL 随机写页降级为顺序写 redo；undo 保回滚/MVCC、2PC 保主从一致、doublewrite 防 torn page、checkpoint 推进 redo 可复用
+问: DELETE 后空间为什么不变小?     → 只打 delete-mark + purge 清行留页内空洞；缩表靠 OPTIMIZE/rebuild；TRUNCATE 反其道换空文件秒完成但不可回滚
+问: 8.0 加字段为什么秒级?          → INSTANT 只改数据字典，行内不存值读时补默认；大表 DDL 先查长事务，防 MDL 排队卡死全表(必要时 gh-ost)
+问: MVCC 可见性一句话?             → 改这行的事务在我拍快照时提交了吗：RC 每语句一张 Read View、RR 事务首条一张，不可见沿 undo 版本链回溯
+```
+
+一句话：**InnoDB 的一切围绕"数据只有一份物理序"展开——主键聚簇定序，Buffer Pool/Change Buffer/AHI 把随机读推迟合并，WAL/doublewrite 把随机写降级为顺序写并以 undo/redo/2PC 兜底，MVCC 用 undo 版本链 + Read View 让读写互不阻塞。**
 

@@ -1640,3 +1640,24 @@ MIXED     两者混合, 大部分走 STATEMENT, 不安全时切 ROW
 
 > **MySQL 的恢复机制 = 写路径上的四道保险（WAL 先写 redo、doublewrite 防断页、checksum 验损、2PC 保证双日志一致）+ 崩溃后的四步自愈（校验页 → 修复断页 → redo 重放已提交 → undo 回滚未提交）+ 平时的三项保养（checkpoint 缩短恢复、purge 清理 undo、后台线程刷脏）+ 跨机的兜底（binlog 复制与 PITR）。**
 
+---
+
+## 速查卡
+
+```text
+问: UPDATE 全链路六阶段?        → Server层(连接器→分析器→优化器→执行器) → B+树定位页(BP命中/未命中读盘) → 先写undo再改页(脏页) → 边改边记redo → 2PC提交 → 后台刷脏经doublewrite落盘
+问: INSERT 与 UPDATE 差在哪?    → 不是"找已有行"而是"找插入位置"; undo最省(只记主键); 特有自增分配/Change Buffer/页分裂
+问: DELETE 差在哪?              → 两步删除: 事务内打delete mark, commit后purge线程等所有快照结束才物理删; undo最重(记整行)
+问: SELECT 为什么不写日志?      → 只读不改页 → 无undo/redo/binlog/2PC; 靠Read View+undo版本链拼出对本事务可见的版本
+问: WAL 是什么?                 → 先日志后数据: 数据页可不落盘, 但描述修改的日志必须先持久化 → 脏页才能放心异步慢慢刷
+问: 两阶段提交(2PC)怎么做?      → redo prepare → binlog落盘 → redo commit; 崩溃对账: prepare且binlog完整→补提交, 不完整→undo回滚, 保主从一致
+问: 双1 是什么?                 → innodb_flush_log_at_trx_commit=1 + sync_binlog=1, 每次提交两次fsync, 最安全也最贵; 放松可能丢最近一秒日志
+问: Buffer Pool 怎么取页/淘汰?  → 以16KB页为缓存单位, 命中直接用, 未命中整页读入; 满了按LRU(young 5/8 + old 3/8)淘汰, 脏页先刷回
+问: checkpoint 是什么?          → 刷脏推进到的redo位点: 位点前日志可覆盖复用, 恢复只重放其后; redo用到75%/90%被迫强刷 → 写入毛刺根源
+问: doublewrite 防什么?         → 防torn page(16KB写一半掉电): 脏页先顺序写dblwr区域(fsync)再写回.ibd; 页写烂了redo救不了, 靠副本整页拷回再重放
+问: commit返回OK时磁盘是?       → 还是旧数据! 安全已由盘上redo承诺, 数据落盘是后台异步的事, 与commit完全解耦
+问: 三大日志分工?               → redo保证"不丢"(向前重放) / undo保证"可退"(回滚+MVCC) / binlog保证"跨机复制+PITR回到过去"
+```
+
+一句话：**全链路的纪律只有两条：先日志后数据，提交的边界是日志落盘而非数据落盘——写路径先 undo 再改页、边改边记 redo、2PC 让 redo 与 binlog 同生同死（双1 最稳），落盘交给后台经 doublewrite 异步完成、由 checkpoint 推进；SELECT 只读不写日志，靠 MVCC 在 undo 版本链上拼出可见版本。**
+
