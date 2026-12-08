@@ -14,6 +14,7 @@
 | [Q8](#q8-insert-全链路) | 一条 INSERT 的完整执行链路（定位、页分裂、Change Buffer、自增锁）？ | 尾部追加、唯一查重、写放大 |
 | [Q9](#q9-delete-全链路) | 一条 DELETE 的完整执行链路（标记删除、purge、空间为什么没变小）？ | delete-mark、purge 线程、空洞 |
 | [Q10](#q10-truncate-与-ddl) | TRUNCATE 全链路 + ALTER 加字段/改字段的 Online DDL 三档算法？ | instant/inplace/copy、秒加列、gh-ost |
+| [Q12](#q12-mvcc-与事务) | MVCC：Read View 可见性判断、undo 版本链、快照读 vs 当前读、RC/RR 本质、显式/隐式事务？ | 隐藏列、版本链、Read View、autocommit |
 
 ---
 
@@ -601,3 +602,139 @@ pt-online-schema-change: 类似, 用触发器同步增量(gh-ost 无触发器, �
 | 加索引 | INPLACE | 否 | - | 否 | 单条语句 |
 
 **面试收束：** TRUNCATE = 隐式提交 + 换空文件（与行数无关地快，不可回滚，空间立还 OS，统计归零记得 ANALYZE）；ALTER 的分级心法 = **INSTANT 只改字典（8.0 秒加列，行内不存值读时补默认）、INPLACE 边建边写（online log 吞增量）、COPY 重建拷贝（改类型/字符集逃不掉）**——真正的事故点不在 DDL 本身而在 MDL 排队：长事务卡住收尾切换 → 全表查询堵死，所以大表 DDL 的标准动作是查 `innodb_trx` 无长事务 + 低峰 + 必要时 gh-ost 影子表方案。
+
+---
+
+## Q12. MVCC 与事务
+
+**问题：** Read View 可见性判断算法与 undo 版本链回溯？快照读 vs 当前读、隔离级别本质（RC/RR 的 Read View 时机）？显式事务全链路与 autocommit 隐式事务？
+
+**答案：**
+
+**1. 前置：行里的三个隐藏列**
+
+MVCC 的一切都建立在每行记录的三个隐藏列上（Q1 里的 rowid 是其中之一）：
+
+| 隐藏列 | 大小 | 含义 |
+|---|---|---|
+| DB_TRX_ID | 6 字节 | 最后一次修改（插入/更新/删除标记）该行的事务 id |
+| DB_ROLL_PTR | 7 字节 | 回滚指针，指向 undo log 中该行的"上一个版本" |
+| DB_ROW_ID | 6 字节 | 无主键且无 NOT NULL UNIQUE 时才生成，作隐式聚簇键 |
+
+关键认知：**一行数据在磁盘/内存里只存最新版，旧版本全部存在 undo log 里**，DB_ROLL_PTR 是"最新行 → undo 旧版"的指针。
+
+**2. undo 版本链回溯**
+
+每次 UPDATE 前先把旧值写入 undo log（Q6 阶段三），且新 undo 记录里记着"更旧一版的位置"，于是同一个逻辑行的多个版本串成一条链：
+
+```text
+聚簇索引最新行 (trx_id=100)
+   └─ DB_ROLL_PTR ──→ undo记录 v2 (trx_id=80)  ← 改 name 那次留的旧值
+                        └─ roll_ptr ──→ undo记录 v1 (trx_id=50)  ← 改 age 那次留的旧值
+                                              └─ roll_ptr ──→ ... 直到最初 INSERT 的 undo
+```
+
+一致性读 = 从最新行出发，沿链逐个版本做可见性判断，返回**第一个可见的版本**。
+
+**3. Read View 可见性判断算法**
+
+事务做快照读时拍一张"事务快照"（Read View），四个要素：
+
+- `m_ids`：拍快照那一刻，所有**活跃（已开启未提交）**事务 id 的集合
+- `min_trx_id`：m_ids 中的最小值（活跃事务的低水位）
+- `max_trx_id`：系统下一个将分配的事务 id（≠ m_ids 最大值，是低水位之上的"未来"）
+- `creator_trx_id`：当前事务自己的 id
+
+拿行上（或版本链上某节点）的 DB_TRX_ID 套四条规则：
+
+```text
+① trx_id == creator_trx_id        → 可见（自己改的，当然看得见）
+② trx_id <  min_trx_id            → 可见（拍快照前就已提交/根本没开过）
+③ trx_id >= max_trx_id            → 不可见（拍快照之后才开启的事务，未来人）
+④ min_trx_id <= trx_id < max_trx_id
+     ├─ 在 m_ids 里 → 不可见（拍快照时还活跃着，没提交）
+     └─ 不在 m_ids → 可见（拍快照前已提交）
+```
+
+不可见就顺着 DB_ROLL_PTR 回溯上一版本，重新套规则——直到找到可见版本；链走完仍没有（理论上只有 RR 读到自己回滚前的记录等边界情况），返回空。
+
+一句话：**可见性 = "改这行的事务，在我拍快照那一刻，提交了吗？"** 已提交→可见，活跃/未来→沿版本链往回找。
+
+**4. 快照读 vs 当前读**
+
+| | 快照读 | 当前读 |
+|---|---|---|
+| 触发 | 普通 `SELECT ... FROM` | `SELECT ... FOR UPDATE / FOR SHARE`、`UPDATE`、`DELETE`、`INSERT` |
+| 读什么 | Read View + 版本链里的历史版本 | **最新已提交**的记录 |
+| 加锁 | 不加锁（所以能超并发） | 加锁（记录锁；RR 下还有间隙锁/临键锁） |
+| 走 MVCC | 是 | 否（必须拿真身，改/锁的都是最新行） |
+
+为什么改数据必须当前读：UPDATE 要基于**最新值**计算（`SET x = x + 1` 若读旧快照会丢更新），所以执行器定位到行后对记录加锁、读最新版，改完才走 undo/redo 那套流程。
+
+**5. 隔离级别本质：Read View 的生成时机**
+
+RC 和 RR 用的是**同一套**可见性算法，唯一区别是快照什么时候拍：
+
+```text
+RC (READ COMMITTED):   每条快照读语句都重新拍一张 Read View
+                       → 语句之间别人提交的数据"马上可见" → 不可重复读
+
+RR (REPEATABLE READ):  整个事务只拍一次 —— 第一条快照读语句时
+                       (或 START TRANSACTION WITH CONSISTENT SNAPSHOT 时立刻拍)
+                       之后所有快照读复用这张 → 全程同一快照 → 可重复读
+```
+
+推论一：**autocommit=ON 的单语句事务里 RC 与 RR 没有任何区别**——事务里只有一条语句，两条规则都是"这条语句拍一张"。
+
+推论二：RR 解决幻读靠的是"快照一致性（快照读）+ 临键锁（当前读）"双管齐下，但只挡住普通 SQL；同事务里先快照读再 UPDATE（当前读），仍会撞上别人新插的行（当前读看得见已提交的新数据）。
+
+**6. 显式事务全链路**
+
+```text
+BEGIN / START TRANSACTION
+  → Server 层 + InnoDB 各建事务对象, autocommit 被挂起
+  → 此刻只是" begin "占位: 不分配 trx_id(只读事务终身无 id)、不写任何日志
+      (WITH CONSISTENT SNAPSHOT 变体: 这里就拍 Read View, 否则推迟到第一条快照读)
+
+执行语句 ×N
+  → 第一条写语句才真正"转正": 分配 trx_id, 开始写 undo/redo (同 Q6 全链路)
+  → 快照读语句: 事务首条时拍 Read View (RR) / 每条拍一张 (RC)
+
+COMMIT
+  → binlog 提交缓存写入 + fsync (sync_binlog)
+  → redo log 置 commit 状态 —— 与 Q6 阶段五的 2PC 完全一致, 只是这个"阶段五"
+    被拆到了用户敲 COMMIT 的时刻, 而不是每条语句结束
+
+ROLLBACK
+  → 沿该事务的 undo 记录反向回滚: INSERT 的 undo 删掉聚簇记录;
+    UPDATE/DELETE 的 undo 恢复旧值、清除 delete mark
+  → 释放全部锁; undo 页留待 purge 线程清理(不是立刻复用)
+```
+
+三个追问点：
+
+1. **只读事务几乎零成本**：不分配 trx_id、不写 undo/redo，所以报表类长查询尽量显式 `START TRANSACTION READ ONLY`（8.0 优化器还能识别只读语句自动这么做）。
+2. **崩溃恢复的回滚是异步的**：重启时 undo 里发现的未提交事务由后台回滚线程慢慢回滚，不阻塞对外服务（这是 undo "回滚 + MVCC 双职责"的回滚那一半）。
+3. **长事务是第一杀手**：trx_id 老的 Read View 会让 undo 版本链不能 purge（undo 越积越长、回溯越来越慢），还长期持锁堵 MDL/间隙锁——`information_schema.innodb_trx` 监控 `trx_started` 是标配。
+
+**7. autocommit 隐式事务**
+
+`autocommit=ON`（默认）时，**每条语句被自动包成一个事务**：
+
+```text
+UPDATE t SET ... WHERE id=1;
+等价于:
+BEGIN; UPDATE t SET ... WHERE id=1; COMMIT;
+```
+
+要点：
+
+- 语句开始隐式 BEGIN，语句结束自动 COMMIT——提交同样走完整 2PC（redo prepare → binlog → redo commit），不是"绕过了事务机制"
+- 一条语句内仍是一个原子单元（该回滚照样回滚），只是**语句之间没有事务边界**，各自独立快照
+- Q6 UPDATE 全链路里说的"开启事务"指的就是这个隐式事务
+- 隐患：`SET autocommit=0` 后忘记 COMMIT，连接即使空闲也持有 Read View 和锁——典型长事务来源；应用框架（如 Spring）的 `@Transactional` 管理的也是显式事务语义
+
+**面试收束：** MVCC = **隐藏列（DB_TRX_ID/DB_ROLL_PTR）串起的 undo 版本链 + Read View 四要素（m_ids/min/max/creator）四规则判可见性**——读不到就沿链回溯找第一个"拍快照时已提交"的版本；快照读走这套（不加锁），当前读（FOR UPDATE/UPDATE/DELETE/INSERT）必须读最新行加锁；**隔离级别不改变算法，只改变拍快照的时机——RC 每语句一张、RR 事务首条快照读一张**（所以 autocommit 单语句下两者等价）；事务层面，显式 BEGIN 只占位、首次写才分配 trx_id 转正，COMMIT 走 2PC、ROLLBACK 沿 undo 反向回滚，而 autocommit 就是把这套机制按"每语句一事务"自动包壳——长事务让版本链无法 purge，是生产上 MVCC 退化成性能事故的第一原因。
+
+---
+
